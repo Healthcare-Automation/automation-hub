@@ -59,6 +59,7 @@ export async function getDjcDailyStatus(): Promise<DjcDayStatus[]> {
           from djc_event_log e2
           join djc_runs r2 on r2.id = e2.run_id
           where e2.level = 'error'
+            and r2.trigger <> 'extension_dry'
             and r2.started_at >= now() - interval '90 days'
             and not exists (
               select 1 from djc_event_log fix
@@ -94,6 +95,7 @@ export async function getDjcDailyStatus(): Promise<DjcDayStatus[]> {
         from djc_runs
         left join unresolved u on u.day = djc_runs.started_at::date
         where started_at >= now() - interval '90 days'
+          and trigger <> 'extension_dry'
         group by 1
       `
     : []
@@ -176,9 +178,20 @@ export async function getDjcRecentRuns(days = 14, cap = 400): Promise<DjcRunDeta
   >`
     select r.id,
            r.started_at,
-           r.finished_at,
-           extract(epoch from (r.finished_at - r.started_at))::int as duration_seconds,
-           r.status, r.trigger, r.write_mode, r.targets,
+           -- A Chrome-extension batch stays 'running' until the recruiter's next batch closes it
+           -- (the server can't know the session ended). Idle 30+ minutes = the session is over:
+           -- report it finished at its last activity instead of "running now" overnight.
+           coalesce(r.finished_at, case when r.trigger = 'extension' and r.status = 'running'
+                                         and ev.last_event_at < now() - interval '30 minutes'
+                                        then ev.last_event_at end) as finished_at,
+           extract(epoch from (coalesce(r.finished_at,
+             case when r.trigger = 'extension' and r.status = 'running'
+                       and ev.last_event_at < now() - interval '30 minutes'
+                  then ev.last_event_at end) - r.started_at))::int as duration_seconds,
+           case when r.trigger = 'extension' and r.status = 'running'
+                     and ev.last_event_at < now() - interval '30 minutes'
+                then 'ok' else r.status end as status,
+           r.trigger, r.write_mode, r.targets,
            r.targets_processed, r.candidates_seen, r.candidates_selected, r.contactable,
            r.uncontactable, r.duplicates, r.created, r.create_skipped_guard, r.errors,
            coalesce(ev.warn_count, 0)::int as warn_count,
@@ -189,7 +202,8 @@ export async function getDjcRecentRuns(days = 14, cap = 400): Promise<DjcRunDeta
            coalesce(ev2.unresolved_error_count, 0)::int as unresolved_error_count
     from djc_runs r
     left join lateral (
-      select count(*) filter (where e.level = 'warn') as warn_count,
+      select max(e.created_at) as last_event_at,
+             count(*) filter (where e.level = 'warn') as warn_count,
              count(*) filter (where e.level = 'error') as error_count,
              count(*) filter (where e.event_type = 'profile_view_quota_blocked') as quota_blocked,
              -- A view is charged only when a profile is actually OPENED. Candidates the quota wall
@@ -240,7 +254,9 @@ export async function getDjcRecentRuns(days = 14, cap = 400): Promise<DjcRunDeta
                                         'candidate_uncontactable'))
             ))
     ) ev2 on true
-    where r.trigger in ('scheduled', 'backfill')
+    -- 'extension' = live batches from the Proxi Candidate Sync Chrome extension (the hourly
+    -- server sweep is paused). Extension dry runs ('extension_dry') write nothing and stay out.
+    where r.trigger in ('scheduled', 'backfill', 'extension')
       and r.started_at > now() - (${days} || ' days')::interval
     order by r.id desc
     limit ${cap}
@@ -771,6 +787,7 @@ export async function getDjcSummary(): Promise<DjcSummary> {
            coalesce(sum(errors) ${sql.unsafe(f)},0)::int       as errors_7,
            max(started_at)                                     as last_run_at
     from djc_runs
+    where trigger <> 'extension_dry'
   `
   const num = (k: string) => Number(r[k] ?? 0)
   return {
