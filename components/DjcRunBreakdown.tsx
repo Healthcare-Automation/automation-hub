@@ -602,6 +602,7 @@ function RunRow({ run, label }: { run: DjcRunDetail; label: string }) {
             <span className="truncate text-[11px] text-zinc-500 dark:text-zinc-600" title="A step failed here and a later run redid it successfully">recovered</span>
           ) : null}
           {run.trigger === 'backfill' && <span className="shrink-0 rounded bg-violet-500/15 px-1.5 py-0.5 text-[9px] font-medium text-violet-700 dark:text-violet-300 ring-1 ring-violet-500/25">recovery</span>}
+          {run.trigger === 'extension' && <span className="shrink-0 rounded bg-zinc-200 dark:bg-zinc-700/30 px-1.5 py-0.5 text-[9px] font-medium text-zinc-600 dark:text-zinc-400">extension</span>}
           {run.writeMode !== 'live' && <span className="hidden shrink-0 rounded bg-zinc-200 dark:bg-zinc-700/30 px-1.5 py-0.5 text-[9px] text-zinc-500 sm:inline">test</span>}
           {!interrupted && !running && (
             <span className="hidden shrink-0 text-[11px] text-zinc-400 dark:text-zinc-700 tabular-nums sm:inline">{formatDuration(run.durationSeconds)}</span>
