@@ -19,7 +19,7 @@ Client-facing status dashboard for the Proxi automations (Kimedics → SF, DJC �
 
 ## Architecture
 - `app/page.tsx` — main dashboard; server component, fetches all data
-- `app/api/cron/` — Vercel crons (see `vercel.json`): slack-alerts every 10 min, sync-notion-costs daily; auth via `CRON_SECRET`
+- `app/api/cron/` — Vercel crons (see `vercel.json`): slack-alerts every 10 min; auth via `CRON_SECRET`
 - `proxy.ts` (Next 16 proxy, replaces `middleware.ts`) — tenant boundaries: everything is admin-only by default; `/portal` + `/api/reports/*` accept the Proxi client cookie; `/mohamed` accepts the Mohamed cookie (`lib/mohamedAuth.ts`); `/api/reports/send` is admin-only
 - `components/AutomationView.tsx` — splits each automation tab into [Operations] [AI Cost] (+ [Insights] where provided). The client-facing Updates/changelog tab was removed 2026-07-22 (nobody read it).
 - `lib/db.ts`, `lib/djcDb.ts`, `lib/candidateBankDb.ts`, `lib/mohamedDb.ts` — four SEPARATE Supabase projects (`DATABASE_URL`, `DJC_DATABASE_URL`, `CANDIDATE_BANK_DATABASE_URL`, `MOHAMED_DATABASE_URL`)
@@ -35,7 +35,3 @@ Client-facing status dashboard for the Proxi automations (Kimedics → SF, DJC �
 - Slack channel is stored by ID (`SLACK_ALERT_CHANNEL_ID`), not name — keep it that way.
 - Next.js 16: consult `node_modules/next/dist/docs/` before writing framework code (per AGENTS.md).
 
-## Client board (required)
-This is a client-facing project. After any meaningful change — a deploy, a fix, a behaviour or cost
-change, a blocker hit or cleared — update the Notion To Dos board via the `hub-progress-tracker` skill.
-One sentence, under 200 characters, in the client's words. Update existing rows only.

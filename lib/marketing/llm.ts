@@ -1,6 +1,5 @@
 /** Single entry point for all LLM calls. Reads OPENAI_API_KEY — NOT OPENAI_ADMIN_KEY,
- * which is a billing-read key scoped for cost reporting (see lib/costs.ts /
- * app/api/cron/sync-notion-costs) and must never be used to call the completions API.
+ * which is a billing-read key scoped for cost reporting (see lib/aiBilling.ts) and must never be used to call the completions API.
  * story-generator.ts and content-generator.ts check hasLLMProvider() first and fall back
  * to a deterministic local template when it's false — see app/marketing/settings for
  * which mode is live. Model defaults to gpt-4o-mini, overridable via OPENAI_MODEL. */
