@@ -1,4 +1,5 @@
 import { outreachSql as sql } from './outreachDb'
+import type { EmailFact, OpportunityFact, ReplyFact } from './outreachMetrics'
 
 /**
  * Read-only queries against the outreach_* mirror tables (see lib/outreachDb.ts
@@ -189,7 +190,9 @@ export interface CompanyDetail {
   emails: { id: number; subject: string | null; body: string | null; status: string;
     sent_at: string | null; created_at: string | null; step_number: number | null;
     channel: string | null; qa_notes: string | null;
-    to_name: string | null; to_email: string | null }[]
+    to_name: string | null; to_email: string | null;
+    /** A cold_email_sent event exists for this exact email (see getOutreachSendConfirmedEmailIds). */
+    sender_confirmed?: boolean | null }[]
   linkedinActions: { id: number; recommended_action: string | null; connection_note: string | null;
     dm_draft: string | null; urgency: string | null; profile_confidence: string | null;
     profile_summary: string | null; site_evidence: string | null;
@@ -243,7 +246,12 @@ export async function getCompanyDetail(id: number): Promise<CompanyDetail | null
     select e.id, e.subject, e.body, e.status, e.sent_at, e.created_at::text as created_at,
            ss.step_number, ss.channel, e.qa_notes,
            coalesce(ct.full_name, pc.full_name) as to_name,
-           coalesce(ct.email, pc.email) as to_email
+           coalesce(ct.email, pc.email) as to_email,
+           exists (
+             select 1 from outreach_events ev
+             where ev.event_type = 'cold_email_sent' and ev.company_id = e.company_id
+               and ev.detail like 'email#' || e.id || ' step%'
+           ) as sender_confirmed
     from outreach_emails e
     left join outreach_sequence_steps ss on ss.id = e.sequence_step_id
     left join outreach_contacts ct on ct.id = e.contact_id
@@ -449,4 +457,82 @@ export async function getSendingReadiness(): Promise<SendingReadiness> {
     where email_status in ('unknown', 'risky') and email is not null
   `
   return { sendingAccounts, domainHealth, suppressionCount, pendingVerification }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Performance dashboard facts. Thin row fetches only: every count, rate and period boundary is
+// derived in lib/outreachMetrics.ts so the KPIs, charts and lists share one tested definition.
+// Each function is called independently by app/outreach/page.tsx, so one failing table degrades
+// only the tiles that need it.
+// ---------------------------------------------------------------------------------------------
+
+/** Every email row (no body: the detail panel loads that on click), with the context the lists
+ * and the sender's contact gate need. sent_at is TEXT in the mirror and is passed through
+ * untouched so unparseable values can be reported instead of silently dropped. */
+export async function getOutreachEmailFacts(): Promise<EmailFact[]> {
+  return sql<EmailFact[]>`
+    select e.id, e.company_id, c.name as company_name, c.lead_score as company_lead_score,
+           (coalesce(c.do_not_contact, 0) = 1) as company_do_not_contact,
+           ct.full_name as contact_name, ct.email as contact_email, ct.email_status as contact_email_status,
+           e.subject, e.status, e.sent_at,
+           to_char(e.created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as created_at,
+           ss.step_number, e.qa_notes, null::boolean as sender_confirmed
+    from outreach_emails e
+    left join outreach_companies c on c.id = e.company_id
+    left join outreach_contacts ct on ct.id = e.contact_id
+    left join outreach_sequence_steps ss on ss.id = e.sequence_step_id
+    order by e.id
+  `
+}
+
+/**
+ * Ids of emails the sender logged as actually sent. cold_send.py writes sent_at to claim a row
+ * BEFORE SMTP and only logs `cold_email_sent` (detail "email#<id> step<N> -> ...") after SMTP
+ * succeeds, so this event is the positive evidence that separates a completed send from a claim.
+ * Matched on event type, company and the exact "email#<id> step" prefix: the space after the id
+ * stops email#1 from matching email#10. Kept as its own query so an unreadable events table makes
+ * confirmations "unknown" (see attachSendConfirmations) instead of taking the email list down.
+ */
+export async function getOutreachSendConfirmedEmailIds(): Promise<number[]> {
+  const rows = await sql<{ id: number }[]>`
+    select e.id
+    from outreach_emails e
+    where exists (
+      select 1 from outreach_events ev
+      where ev.event_type = 'cold_email_sent' and ev.company_id = e.company_id
+        and ev.detail like 'email#' || e.id || ' step%'
+    )
+    order by e.id
+  `
+  return rows.map(r => r.id)
+}
+
+export async function getOutreachReplyFacts(): Promise<ReplyFact[]> {
+  return sql<ReplyFact[]>`
+    select id, company_id, contact_id, email_id, channel, classification,
+           to_char(received_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as received_at
+    from outreach_replies order by id
+  `
+}
+
+export async function getOutreachOpportunityFacts(): Promise<OpportunityFact[]> {
+  return sql<OpportunityFact[]>`
+    select id, company_id, stage from outreach_opportunities order by id
+  `
+}
+
+export async function getOutreachLinkedinStatusCounts(): Promise<{ status: string; n: number }[]> {
+  return sql<{ status: string; n: number }[]>`
+    select coalesce(status, 'unknown') as status, count(*)::int as n
+    from outreach_linkedin_actions group by 1
+  `
+}
+
+/** When the SQLite working DB was last mirrored here, as an ISO string (null = never recorded). */
+export async function getOutreachLastSyncedAt(): Promise<string | null> {
+  const rows = await sql<{ last_synced_at: string | null }[]>`
+    select to_char(last_synced_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as last_synced_at
+    from outreach_sync_meta where id = 1
+  `
+  return rows[0]?.last_synced_at ?? null
 }

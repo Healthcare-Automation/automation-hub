@@ -22,13 +22,14 @@ export interface PipelineResult {
 }
 
 export async function runFullPipeline(options: RunIngestionOptions): Promise<PipelineResult> {
+  const deadlineMs = Date.now() + (options.timeBudgetMs ?? 240_000)
   const ingestion = await runIngestion(options)
 
   try {
-    const itemsEmbedded = await embedNewItems(options.orgId)
-    const clustering = await clusterNewItems(options.orgId)
-    const clustersRescored = await rescoreAllClusters(options.orgId)
-    const opportunitiesCreated = await refreshOpportunities(options.orgId)
+    const itemsEmbedded = await embedNewItems(options.orgId, undefined, deadlineMs)
+    const clustering = await clusterNewItems(options.orgId, deadlineMs)
+    const clustersRescored = await rescoreAllClusters(options.orgId, deadlineMs)
+    const opportunitiesCreated = await refreshOpportunities(options.orgId, undefined, deadlineMs)
 
     // runIngestion already set completed_at once ingestion+enrichment finished — overwrite
     // it here so it reflects when the run record actually finished filling in (clustering/

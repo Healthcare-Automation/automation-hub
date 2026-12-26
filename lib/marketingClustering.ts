@@ -1,4 +1,5 @@
 import type postgres from 'postgres'
+import { processBatch } from './marketing/boundedBatch'
 import { marketingSql as sql } from './marketingDb'
 import { getActivePreferences } from './marketingPreferences'
 import { cosineSimilarity } from './marketing/duplicateDetection'
@@ -65,7 +66,7 @@ const RELIABILITY_SCORE: Record<string, number> = {
   unverified: 20,
 }
 
-export async function embedNewItems(orgId: string, limit = EMBED_BATCH_LIMIT): Promise<number> {
+export async function embedNewItems(orgId: string, limit = EMBED_BATCH_LIMIT, deadlineMs = Infinity): Promise<number> {
   const items = await sql<{ id: string; title: string; full_excerpt: string | null; supporting_excerpt: string }[]>`
     select id, title, full_excerpt, supporting_excerpt from marketing_source_items
     where org_id = ${orgId} and is_demo_data = false and embedding is null
@@ -74,13 +75,11 @@ export async function embedNewItems(orgId: string, limit = EMBED_BATCH_LIMIT): P
     order by (dental_relevance + healthcare_relevance) desc, retrieved_at desc
     limit ${limit}
   `
-  let embedded = 0
-  for (const item of items) {
+  const embedded = await processBatch(items, async (item) => {
     const text = `${item.title}\n${item.full_excerpt ?? item.supporting_excerpt}`
     const vector = await embed(text)
     await sql`update marketing_source_items set embedding = ${sql.json(vector as unknown as postgres.JSONValue)} where id = ${item.id}`
-    embedded++
-  }
+  }, deadlineMs)
   return embedded
 }
 
@@ -126,13 +125,14 @@ async function attachItemToCluster(
   return newCentroid
 }
 
-export async function clusterNewItems(orgId: string): Promise<{ attached: number; created: number }> {
+export async function clusterNewItems(orgId: string, deadlineMs = Infinity): Promise<{ attached: number; created: number }> {
   const unclustered = await sql<UnclusteredItem[]>`
     select i.id, i.title, i.raw_content, i.embedding, i.published_at, i.retrieved_at
     from marketing_source_items i
     where i.org_id = ${orgId} and i.is_demo_data = false and i.embedding is not null
       and not exists (select 1 from marketing_trend_cluster_items ci where ci.source_item_id = i.id)
     order by i.retrieved_at asc
+    limit 200
   `
   if (unclustered.length === 0) return { attached: 0, created: 0 }
 
@@ -146,6 +146,7 @@ export async function clusterNewItems(orgId: string): Promise<{ attached: number
   let created = 0
 
   for (const item of unclustered) {
+    if (Date.now() >= deadlineMs) break
     const itemPublishedAt = item.published_at ?? item.retrieved_at
     const best = pickBestCluster(item.embedding, existingClusters, threshold)
     const bestCluster = best ? existingClusters.find((c) => c.id === best.id)! : null
@@ -258,15 +259,23 @@ export async function computeAndPersistClusterScore(orgId: string, clusterId: st
   return score
 }
 
-export async function rescoreAllClusters(orgId: string): Promise<number> {
+export async function rescoreAllClusters(orgId: string, deadlineMs = Infinity): Promise<number> {
   const clusters = await sql<{ id: string }[]>`
-    select id from marketing_trend_clusters where org_id = ${orgId} and is_demo_data = false
+    select c.id from marketing_trend_clusters c
+    left join (
+      select cluster_id, max(computed_at) as last_scored_at
+      from marketing_trend_scores where org_id = ${orgId}
+      group by cluster_id
+    ) s on s.cluster_id = c.id
+    where c.org_id = ${orgId} and c.is_demo_data = false
+    order by s.last_scored_at asc nulls first, c.id
+    limit 200
   `
   let count = 0
-  for (const cluster of clusters) {
+  await processBatch(clusters, async (cluster) => {
     const score = await computeAndPersistClusterScore(orgId, cluster.id)
     if (score) count++
-  }
+  }, deadlineMs)
   return count
 }
 
@@ -275,7 +284,7 @@ export async function rescoreAllClusters(orgId: string): Promise<number> {
  * removes an opportunity that falls out of the top N later — Briefing's own query already
  * orders by score and limits 5, so a demoted cluster's opportunity just stops surfacing
  * there rather than being destroyed. */
-export async function refreshOpportunities(orgId: string, maxLive = MAX_LIVE_OPPORTUNITIES): Promise<number> {
+export async function refreshOpportunities(orgId: string, maxLive = MAX_LIVE_OPPORTUNITIES, deadlineMs = Infinity): Promise<number> {
   const scored = await sql<{ id: string; title: string; summary: string; total_score: number }[]>`
     select distinct on (c.id) c.id, c.title, c.summary, s.total_score
     from marketing_trend_clusters c
@@ -293,6 +302,7 @@ export async function refreshOpportunities(orgId: string, maxLive = MAX_LIVE_OPP
 
   let created = 0
   for (const cluster of top) {
+    if (Date.now() >= deadlineMs) break
     const [existing] = await sql<{ id: string }[]>`
       select id from marketing_story_opportunities where cluster_id = ${cluster.id} limit 1
     `

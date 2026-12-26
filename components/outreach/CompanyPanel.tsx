@@ -1,7 +1,9 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { CompanyDetail } from '@/lib/outreachQueries'
+import { EMAIL_STATE_LABEL, classifyEmail, formatKstDateTime, parseTimestamp } from '@/lib/outreachMetrics'
+import { formatChannelPlan } from '@/lib/outreachFormatting'
 
 type Tab = 'score' | 'emails' | 'linkedin' | 'replies' | 'research'
 
@@ -65,7 +67,7 @@ function LinkedinCard({
                className="text-[11px] text-cyan-600 dark:text-cyan-400 hover:underline">{action.linkedin_url}</a>
           )}
         </div>
-        <div className="flex items-center gap-1.5 text-[10.5px]">
+        <div className="flex flex-wrap items-center gap-1.5 text-[10.5px]">
           <span className="rounded-full bg-zinc-200/70 dark:bg-zinc-700/40 px-2 py-0.5 text-zinc-600 dark:text-zinc-400">{action.recommended_action}</span>
           <span className="rounded-full bg-zinc-200/70 dark:bg-zinc-700/40 px-2 py-0.5 text-zinc-600 dark:text-zinc-400">urgency: {action.urgency}</span>
           <span className={`rounded-full bg-zinc-200/70 dark:bg-zinc-700/40 px-2 py-0.5 ${CONFIDENCE_TONE[action.profile_confidence ?? ''] ?? 'text-zinc-600 dark:text-zinc-400'}`}>
@@ -102,7 +104,7 @@ function LinkedinCard({
         )}
       </div>
 
-      <div className="mt-3 flex items-center justify-between gap-2">
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
         <span className={`text-[11px] font-medium ${
           action.status === 'connected' ? 'text-emerald-700 dark:text-emerald-300'
           : action.status === 'connection_sent' ? 'text-cyan-700 dark:text-cyan-300'
@@ -202,16 +204,13 @@ function LinkedinCard({
   )
 }
 
-const EMAIL_STATUS_LABEL: Record<string, string> = {
-  draft: 'Draft', qa_pending: 'Awaiting your review', approved: 'Approved — ready to send',
-  qa_failed: 'Rejected', sent: 'Sent', replied: 'Replied', bounced: 'Bounced',
-}
-
 function EmailCard({
-  email, isAdmin, onDecision, onSaveEdit,
+  email, isAdmin, selected = false, onDecision, onSaveEdit,
 }: {
   email: CompanyDetail['emails'][number]
   isAdmin: boolean
+  /** The email the user clicked in the Emails list: pinned first and outlined. */
+  selected?: boolean
   onDecision: (id: number, decision: 'approved' | 'qa_failed', note: string | null) => Promise<boolean>
   onSaveEdit: (id: number, subject: string, body: string) => Promise<boolean>
 }) {
@@ -223,7 +222,14 @@ function EmailCard({
   const [editing, setEditing] = useState(false)
   const [draftSubject, setDraftSubject] = useState(email.subject ?? '')
   const [draftBody, setDraftBody] = useState(email.body ?? '')
-  const decided = email.status === 'approved' || email.status === 'qa_failed'
+  // Same rules as the Emails list and KPIs (lib/outreachMetrics.ts): sent needs confirmation,
+  // and a row the sender has claimed (sent or unconfirmed) never offers Approve, Edit or rewrite.
+  const { state, sentMs } = classifyEmail(email)
+  const wentOut = state === 'sent' || state === 'sent_undated' || state === 'uncertain'
+  const decided = state !== 'pending'
+  const statusLabel = state === 'sent' && email.status === 'replied' ? 'Replied'
+    : state === 'sent' && email.status === 'bounced' ? 'Bounced' : EMAIL_STATE_LABEL[state]
+  const createdMs = parseTimestamp(email.created_at)
 
   const mailtoHref = `mailto:${encodeURIComponent(email.to_email ?? '')}` +
     `?subject=${encodeURIComponent(email.subject ?? '')}&body=${encodeURIComponent((email.body ?? '').replace(/\n/g, '\r\n'))}`
@@ -235,17 +241,21 @@ function EmailCard({
   }
 
   return (
-    <div className="rounded-lg bg-zinc-50 ring-zinc-200 dark:bg-zinc-800/30 dark:ring-zinc-800/60 p-3.5 ring-1">
-      <div className="flex items-center justify-between gap-2">
+    <div data-email-card={email.id} data-selected={selected || undefined}
+      className={`rounded-lg p-3.5 ${selected
+        ? 'bg-white ring-2 ring-emerald-500/70 dark:bg-zinc-800/50 dark:ring-emerald-400/60'
+        : 'bg-zinc-50 ring-1 ring-zinc-200 dark:bg-zinc-800/30 dark:ring-zinc-800/60'}`}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-[12px] font-medium text-zinc-500">
-          {email.step_number ? `Touch ${email.step_number}` : 'Touch'} · {email.channel === 'email' ? 'Email' : email.channel ?? 'Email'}
+          {selected && <span className="text-emerald-700 dark:text-emerald-300">Selected email · </span>}
+          {email.step_number ? (email.step_number === 1 ? 'First touch (step 1)' : `Follow-up (step ${email.step_number})`) : 'Touch'} · {email.channel === 'email' ? 'Email' : email.channel ?? 'Email'}
         </p>
-        <span className={`rounded-full px-2 py-0.5 text-[10.5px] font-medium ${
-          email.status === 'approved' ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-          : email.status === 'qa_failed' ? 'bg-red-500/10 text-red-600 dark:text-red-400'
-          : email.status === 'sent' ? 'bg-cyan-500/15 text-cyan-700 dark:text-cyan-300'
+        <span className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
+          state === 'approved' ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+          : state === 'rejected' ? 'bg-red-500/10 text-red-600 dark:text-red-400'
+          : state === 'sent' ? 'bg-cyan-500/15 text-cyan-700 dark:text-cyan-300'
           : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
-        }`}>{EMAIL_STATUS_LABEL[email.status] ?? email.status}</span>
+        }`}>{statusLabel}</span>
       </div>
 
       {/* Rendered like a real mail client compose window: From/To/Subject header block,
@@ -322,7 +332,7 @@ function EmailCard({
             >
               {copied ? 'Copied' : 'Copy body'}
             </button>
-            {isAdmin && (
+            {isAdmin && !wentOut && (
               <button
                 onClick={startEditing}
                 className="rounded-md bg-zinc-200 hover:bg-zinc-300 dark:bg-zinc-700/60 dark:hover:bg-zinc-700 px-2.5 py-1 text-[11px] font-medium text-zinc-800 dark:text-zinc-200"
@@ -357,9 +367,22 @@ function EmailCard({
       </div>
 
       <p className="mt-2 text-[10.5px] text-zinc-500 dark:text-zinc-600">
-        {email.sent_at ? `sent ${email.sent_at}` : `drafted ${email.created_at ?? ''}`}
-        {email.qa_notes ? ` — ${email.qa_notes}` : ''}
+        {sentMs !== null ? `sent ${formatKstDateTime(sentMs)}`
+          : email.sent_at ? `sent ${email.sent_at}`
+          : `drafted ${createdMs !== null ? formatKstDateTime(createdMs) : email.created_at ?? ''}`}
       </p>
+      {state === 'uncertain' && (
+        <p className="mt-2 rounded-md bg-amber-500/10 px-2.5 py-1.5 text-[11.5px] text-amber-800 ring-1 ring-amber-500/25 dark:text-amber-300">
+          The sender claimed this email but no completed send is recorded. It is not counted as sent.
+          Check the Sent folder before any retry.
+        </p>
+      )}
+      {email.qa_notes && (
+        <details className="mt-1 text-[11px] text-zinc-500 dark:text-zinc-500">
+          <summary className="cursor-pointer hover:text-zinc-800 dark:hover:text-zinc-300">QA notes</summary>
+          <p className="mt-1 whitespace-pre-wrap break-words leading-relaxed">{email.qa_notes}</p>
+        </details>
+      )}
 
       {isAdmin && !editing && !decided && !failing && (
         <div className="mt-2.5 flex gap-1.5">
@@ -609,11 +632,29 @@ function ReferralNoteEditor({
 }
 
 export default function CompanyPanel({
-  id, isAdmin, onClose,
-}: { id: number; isAdmin: boolean; onClose: () => void }) {
+  id, isAdmin, onClose, initialTab, initialEmailId,
+}: {
+  id: number
+  isAdmin: boolean
+  onClose: () => void
+  /** Tab to open on. Defaults to Score & fit, as before. */
+  initialTab?: Tab
+  /** Opens the Emails tab with this exact email pinned first, so a click on one email in the
+   * Emails list never lands on a different draft for the same company. */
+  initialEmailId?: number
+}) {
+  const startTab: Tab = initialTab ?? (initialEmailId !== undefined ? 'emails' : 'score')
   const [data, setData] = useState<CompanyDetail | null>(null)
   const [failReason, setFailReason] = useState<'none' | 'unauthorized' | 'error'>('none')
-  const [tab, setTab] = useState<Tab>('score')
+  const [tab, setTab] = useState<Tab>(startTab)
+  const closeRef = useRef<HTMLButtonElement>(null)
+
+  // Modal focus: move into the panel on open, hand focus back to the row that opened it on close.
+  useEffect(() => {
+    const opener = document.activeElement as HTMLElement | null
+    closeRef.current?.focus()
+    return () => opener?.focus?.()
+  }, [])
 
   function refetch() {
     fetch(`/api/outreach/company/${id}`)
@@ -626,7 +667,7 @@ export default function CompanyPanel({
     let live = true
     setData(null)
     setFailReason('none')
-    setTab('score')
+    setTab(startTab)
     fetch(`/api/outreach/company/${id}`)
       .then(r => {
         if (r.status === 401) return Promise.reject(new Error('unauthorized'))
@@ -636,6 +677,7 @@ export default function CompanyPanel({
       .then(d => live && setData(d))
       .catch(err => live && setFailReason(err?.message === 'unauthorized' ? 'unauthorized' : 'error'))
     return () => { live = false }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- reset only when the company changes
   }, [id])
 
   useEffect(() => {
@@ -723,7 +765,7 @@ export default function CompanyPanel({
 
   const TABS: { key: Tab; label: string; count?: number }[] = data ? [
     { key: 'score', label: 'Score & fit' },
-    { key: 'emails', label: 'Drafts', count: data.emails.length },
+    { key: 'emails', label: 'Emails', count: data.emails.length },
     { key: 'linkedin', label: 'LinkedIn', count: data.linkedinActions.length },
     { key: 'replies', label: 'Replies', count: data.replies.length },
     { key: 'research', label: 'Research', count: data.findings.length },
@@ -732,6 +774,7 @@ export default function CompanyPanel({
   return (
     <div className="fixed inset-0 z-50 flex justify-end bg-zinc-900/40 dark:bg-black/50 backdrop-blur-[2px]" onClick={onClose}>
       <div
+        role="dialog" aria-modal="true" aria-label={data ? `${data.company.name} details` : 'Prospect details'}
         className="flex h-full w-full max-w-2xl flex-col border-l border-zinc-200 bg-white dark:border-zinc-700 dark:bg-zinc-900 shadow-2xl"
         onClick={e => e.stopPropagation()}
       >
@@ -751,8 +794,8 @@ export default function CompanyPanel({
               </p>
             )}
           </div>
-          <button onClick={onClose}
-            className="shrink-0 rounded-md px-2 py-1 text-[12px] text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-200">
+          <button ref={closeRef} onClick={onClose}
+            className="shrink-0 rounded-md px-2 py-1 text-[12px] text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-200">
             Close
           </button>
         </div>
@@ -769,12 +812,12 @@ export default function CompanyPanel({
           <p className="px-5 py-10 text-center text-[12px] text-zinc-500 dark:text-zinc-600">Loading…</p>
         ) : (
           <>
-            <div className="flex shrink-0 gap-1 border-b border-zinc-200 dark:border-zinc-800 px-5 pt-3">
+            <div className="flex shrink-0 gap-1 overflow-x-auto border-b border-zinc-200 dark:border-zinc-800 px-5 pt-3 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
               {TABS.map(t => (
                 <button
                   key={t.key}
                   onClick={() => setTab(t.key)}
-                  className={`rounded-t-md px-3 py-1.5 text-[12px] font-medium transition-colors ${
+                  className={`shrink-0 whitespace-nowrap rounded-t-md px-3 py-1.5 text-[12px] font-medium transition-colors ${
                     tab === t.key
                       ? 'bg-zinc-100 text-zinc-900 dark:bg-zinc-800 dark:text-white'
                       : 'text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-300'
@@ -873,16 +916,15 @@ export default function CompanyPanel({
               {tab === 'emails' && (
                 <div className="space-y-3">
                   <p className="rounded-lg bg-cyan-500/5 ring-1 ring-cyan-500/20 px-3 py-2 text-[11px] leading-relaxed text-zinc-600 dark:text-zinc-400">
-                    AI-drafted from the research on this tab, written to sound like Andy, not a template.
-                    Each card below is the exact email as it will land in an inbox. Approve it, then hit
-                    <span className="font-medium text-zinc-800 dark:text-zinc-200"> Open in mail app</span> to
-                    send it yourself from your own inbox with the recipient already filled in — nothing sends automatically.
+                    Each card is the exact email as written. Approved emails are sent automatically from
+                    andy@meetuzu.studio when the sender&apos;s rules allow, so there is nothing to send by hand.
+                    Edit or reject a draft here only if something looks wrong.
                   </p>
                   {data.sequence && (
-                    <div className="rounded-lg bg-zinc-50 ring-zinc-200 dark:bg-zinc-800/30 dark:ring-zinc-800/60 p-3 ring-1 flex items-center justify-between">
+                    <div className="rounded-lg bg-zinc-50 ring-zinc-200 dark:bg-zinc-800/30 dark:ring-zinc-800/60 p-3 ring-1 flex flex-wrap items-center justify-between gap-2">
                       <p className="text-[11px] text-zinc-600 dark:text-zinc-400">
                         Sequence: <span className="font-medium text-zinc-800 dark:text-zinc-200">{data.sequence.status}</span>
-                        {data.sequence.channel_plan && ` · ${JSON.parse(data.sequence.channel_plan).join(' → ')}`}
+                        {data.sequence.channel_plan && ` · ${formatChannelPlan(data.sequence.channel_plan)}`}
                       </p>
                       {data.sequence.status === 'paused' && (
                         <span className="text-[10.5px] text-amber-700 dark:text-amber-400">paused — human reply detected</span>
@@ -896,8 +938,15 @@ export default function CompanyPanel({
                       onQueued={refetch}
                     />
                   )}
-                  {data.emails.map(e => (
-                    <EmailCard key={e.id} email={e} isAdmin={isAdmin} onDecision={handleEmailDecision} onSaveEdit={handleSaveEmailEdit} />
+                  {initialEmailId !== undefined && !data.emails.some(e => e.id === initialEmailId) && (
+                    <p className="rounded-lg bg-amber-500/10 px-3 py-2 text-[12px] text-amber-700 ring-1 ring-amber-500/25 dark:text-amber-300">
+                      That email is no longer on file for this company. Showing the emails that are.
+                    </p>
+                  )}
+                  {/* The clicked email first, then the rest in their existing order. */}
+                  {[...data.emails.filter(e => e.id === initialEmailId), ...data.emails.filter(e => e.id !== initialEmailId)].map(e => (
+                    <EmailCard key={e.id} email={e} isAdmin={isAdmin} selected={e.id === initialEmailId}
+                      onDecision={handleEmailDecision} onSaveEdit={handleSaveEmailEdit} />
                   ))}
                 </div>
               )}
